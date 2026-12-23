@@ -1,4 +1,4 @@
 # Security
 
-To report a vulnerability in CodeRev, write to contact@sentrixa.fr. Please do not open a
-public issue. Never send us a report that CodeRev made about someone else's code.
+To report a vulnerability in CodeRev, plase write to contact@sentrixa.fr and open a
+public issue.
