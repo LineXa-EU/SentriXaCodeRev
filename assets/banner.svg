@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" role="img" aria-label="SentriXa CodeRev, the security code review agent">
+  <rect width="1200" height="320" rx="20" fill="#161a3d"/>
+  <rect x="0" y="0" width="12" height="320" rx="6" fill="#f7941d"/>
+  <g transform="translate(70 60) scale(2)">
+    <path d="M50 6 L88 19 L87 50 C85 73 71 87 50 95 C29 87 15 73 13 50 L12 19 Z" fill="#fff" stroke="#f7941d" stroke-width="5" stroke-linejoin="round"/>
+    <g transform="translate(12.5 7) scale(.76)">
+      <path d="M24 45 L73 22 L73 34 L24 57 Z" fill="#f7941d"/>
+      <path d="M24 61 L73 38 L73 50 L24 73 Z" fill="#1d2b4f"/>
+      <path d="M24 77 L73 54 L73 66 L24 89 Z" fill="#1d2b4f"/>
+    </g>
+  </g>
+  <g font-family="Montserrat, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <text x="320" y="105" font-size="30" font-weight="600" fill="#d5dbe6">Sentri<tspan fill="#f7941d">Xa</tspan></text>
+    <text x="316" y="185" font-size="88" font-weight="800" fill="#fff">CodeRev</text>
+    <text x="320" y="240" font-size="31" font-weight="600" fill="#f7941d">The security code review agent.</text>
+    <text x="320" y="279" font-size="23" fill="#d5dbe6">One agent finds it. Another tries to prove it wrong.</text>
+  </g>
+</svg>

@@ -1,0 +1,8 @@
+{
+  "name": "sentrixa",
+  "description": "SentriXa plugins for Claude Code",
+  "owner": { "name": "SentriXa", "email": "contact@sentrixa.fr" },
+  "plugins": [
+    { "name": "coderev", "source": "./", "description": "The security code review agent." }
+  ]
+}

@@ -1,0 +1,8 @@
+# Reports list open vulnerabilities: never commit them.
+reports/
+REPORT.md
+findings.json
+baseline.json
+# Internal notes
+docs/superpowers/
+node_modules/
