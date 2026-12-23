@@ -136,4 +136,5 @@ If CodeRev helped you, a star on this repository helps others find it.
 
 ---
 
-Licensed under [Apache 2.0](LICENSE).
+Licensed under [Apache 2.0](LICENSE). Claude and Claude Code are products of Anthropic, which is
+not affiliated with this project.
