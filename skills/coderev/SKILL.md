@@ -40,9 +40,17 @@ Audits one repository: plan, review, challenge, connect, report. The script
      transcript, or a file holding the exact reply, with `--from FILE`. Never edit a reply.
    - Run `next` again. For a rejected reply, start a new agent once. If it fails again, tell
      the user, and use `--accept-gaps` only if they agree: the report then says INCOMPLETE.
-4. **Report.** Give the user the counts, each critical and high finding in a sentence with its
+4. **Report.** Give the user the counts, the numbers under "Previous audits" (solved, not solved, new), each critical and high finding in a sentence with its
    fix, anything marked incomplete or not rechecked, and the path of `REPORT.md`. No code was run, so call the
-   findings strong leads, not proof.
+   findings strong leads, not proof. Each finding has test steps for the owner: do not run them yourself,
+   and say that they are for a local or test copy, never a live server.
+
+## History
+
+Each report starts with "Previous audits". It compares the audits of the same project that are
+saved next to each other, so keep them in one folder. To add or update that section in a finished
+report, without any agent: `node S/scripts/coderev.cjs history --out OUT`. Solved means that a later
+audit did not find it again: say that it is a strong sign, not proof.
 
 ## Claude Code on Windows, repository in WSL
 

@@ -15,7 +15,7 @@ function setup(t, files = { "install.sh": "#!/bin/sh\ncurl x | sh\n", "app.txt":
   git("add", "-A"); git("commit", "-qm", "one");
   return { dir, repo, out, git, put };
 }
-const finding = (o = {}) => ({ title: "Unchecked download", severity: "high", attacker: "network", path: [{ file: "install.sh", line: 2, what: "runs it" }], impact: "root", fix: "check it", ...o });
+const finding = (o = {}) => ({ title: "Unchecked download", severity: "high", attacker: "network", path: [{ file: "install.sh", line: 2, what: "runs it" }], impact: "root", fix: "check it", test: { steps: ["use a test copy", "run it"], exists: "it runs", fixed: "it stops" }, ...o });
 const say = (out, name, v) => fs.writeFileSync(path.join(out, "replies", name + ".json"), typeof v === "string" ? v : JSON.stringify(v));
 const review = (out, findings = [], id = "unit-001") => say(out, id, { read: json(out, "plan.json").units.find((u) => u.id === id).files, findings, questions: [] });
 const judge = (out, name, verdict = "confirmed") => say(out, name, { verdicts: json(out, "prompts", name + ".json").map((id) => ({ id, verdict, severity: "medium", reason: "read it" })) });
@@ -218,7 +218,7 @@ test("a quick audit names deleted files, and says when the change was cut", (t) 
 test("text from an agent cannot put an image or a link in the report", (t) => {
   const { repo, out } = setup(t), bad = "see ![x](https://site.example/?q=1) \\![y](https://site.example)";
   run("plan", "--repo", repo, "--out", out, "--quick", "--since", "HEAD");
-  say(out, "unit-001", { read: [], findings: [finding({ title: bad, fix: bad })], questions: [bad] });
+  say(out, "unit-001", { read: [], findings: [finding({ title: bad, fix: bad, test: { steps: [bad], exists: bad, fixed: bad } })], questions: [bad] });
   const p = json(out, "plan.json"); if (!p.units.length) { p.units = [{ id: "unit-001", files: [] }]; fs.writeFileSync(path.join(out, "plan.json"), JSON.stringify(p)); }
   next(out); judge(out, "challenge-001"); assert.equal(next(out).code, 0);
   const md = fs.readFileSync(path.join(out, "REPORT.md"), "utf8");
@@ -239,4 +239,153 @@ test("the plan warns about instructions that Claude Code loads from the project"
   put(".gitignore", "CLAUDE.local.md\n"); put("CLAUDE.local.md", "x\n"); put("src/CLAUDE.md", "x\n"); put(".claude/rules/a.md", "x\n");
   const r = run("plan", "--repo", repo, "--out", path.join(dir, "two"));
   assert.match(r.text, /warning: [^\n]*CLAUDE\.local\.md/); assert.match(r.text, /src\/CLAUDE\.md/); assert.match(r.text, /\.claude/);
+});
+// Plans and finishes audits of one project, next to each other as in the reports folder.
+function series(t) {
+  const s = setup(t), at = (name) => path.join(s.dir, "reports", name);
+  const audit = (name, findings, { from, verdict, args = [] } = {}) => {
+    const out = at(name), r = run("plan", "--repo", s.repo, "--out", out, ...(from ? ["--baseline", path.join(at(from), "baseline.json")] : []), ...args);
+    assert.equal(r.code, 0, r.text);
+    for (const u of json(out, "plan.json").units) review(out, findings, u.id);
+    next(out);
+    if (fs.existsSync(path.join(out, "prompts/challenge-001.json"))) { judge(out, "challenge-001", verdict); next(out); }
+    if (fs.existsSync(path.join(out, "prompts/connect.md"))) connect(out);
+    const done = next(out);
+    assert.equal(done.code, 0, done.text);
+    return { out, text: done.text, md: fs.readFileSync(path.join(out, "REPORT.md"), "utf8"), ids: json(out, "findings.json").findings.map((f) => f.id) };
+  };
+  return { ...s, at, audit };
+}
+const other = (o) => finding({ title: "Second issue", path: [{ file: "install.sh", line: 1, what: "x" }], ...o });
+test("the report starts with the previous audits, solved and not solved", (t) => {
+  const { audit, put } = series(t);
+  const one = audit("1", [finding(), other()]);
+  assert.match(one.md.split("\n## ")[1], /^Previous audits\n\nNone/);
+  put("install.sh", "#!/bin/sh\n# moved\ncurl x | sh\n");
+  const two = audit("2", [finding({ title: "Reworded", path: [{ file: "install.sh", line: 3, what: "x" }], earlier: [one.ids.find((id) => one.md.includes(id + ",") && one.md.split(id)[0].endsWith("Unchecked download\n\n"))] }), other({ title: "Brand new" })], { from: "1" });
+  const top = two.md.split("\n## ")[1];
+  assert.match(top, /^Previous audits\n/);
+  assert.match(top, /\| \d{4}-\d\d-\d\d \d\d:\d\d \| full \| 2 \| 1 \| 1 \| 0 \|/);
+  const now = two.md.split("\n## ")[2];
+  assert.match(now, /^This audit\n\n\| Severity \| Findings \| Known \| New \|\n/);
+  assert.match(now, /\| critical \| 0 \| 0 \| 0 \|\n\| high \| 0 \| 0 \| 0 \|\n\| medium \| 2 \| 1 \| 1 \|\n\| low \| 0 \| 0 \| 0 \|\n\| \*\*Total\*\* \| 2 \| 1 \| 1 \|/);
+  assert.match(one.md, /\| \*\*Total\*\* \| 2 \| 0 \| 2 \|/, "also in a first audit");
+  assert.match(two.text, /last audit: 2 findings, 1 solved, 1 not solved/);
+  assert.equal(two.ids.filter((id) => one.ids.includes(id)).length, 1, "a matched finding keeps its ID");
+});
+test("one finding can match several earlier ones, and a wrong ID is ignored", (t) => {
+  const { audit, put } = series(t);
+  const one = audit("1", [finding(), other()]);
+  put("app.txt", "x\n"); put("install.sh", "#!/bin/sh\ncurl y | sh\n");
+  const two = audit("2", [finding({ title: "Both", earlier: [...one.ids, "CR-00000000", 7] })], { from: "1" });
+  assert.match(two.md, /\| full \| 2 \| 0 \| 2 \| 0 \|/);
+  assert.doesNotMatch(two.md, /Earlier findings not reported again/);
+});
+test("two findings that name the same earlier one are both kept", (t) => {
+  const { audit, put } = series(t);
+  const one = audit("1", [finding()]);
+  put("install.sh", "#!/bin/sh\ncurl y | sh\n");
+  const two = audit("2", [finding({ title: "Part A", earlier: one.ids }), finding({ earlier: one.ids })], { from: "1" });
+  assert.equal(two.ids.length, 2); assert.match(two.md, /Part A/); assert.match(two.md, /Unchecked download/);
+});
+test("a full audit also checks the findings of the last audit", (t) => {
+  const { audit, at } = series(t);
+  audit("1", [finding()]);
+  const two = audit("2", []);
+  assert.match(fs.readFileSync(path.join(at("2"), "prompts/unit-001.md"), "utf8"), /Earlier findings[\s\S]*Unchecked download/);
+  assert.match(two.md, /\| full \| 1 \| 1 \| 0 \| 0 \|/);
+});
+test("a refuted earlier finding is a false alarm, not solved", (t) => {
+  const { audit } = series(t);
+  const one = audit("1", [finding()]);
+  assert.match(audit("2", [finding({ earlier: one.ids })], { verdict: "refuted" }).md, /\| full \| 1 \| 0 \| 0 \| 1 \|/);
+});
+test("the history follows a finding through several audits", (t) => {
+  const { audit, put } = series(t);
+  const one = audit("1", [finding()]);
+  put("install.sh", "#!/bin/sh\ncurl y | sh\n"); audit("2", [finding({ title: "Reworded", earlier: one.ids })], { from: "1" });
+  put("app.txt", "other\n"); const three = audit("3", [], { from: "2" });
+  assert.match(three.md, /\| full \| 1 \| 0 \| 1 \| 0 \|[^\n]*\n[^\n]*\| incremental \| 1 \| 0 \| 1 \| 0 \|/, "carried over");
+  put("install.sh", "#!/bin/sh\ntrue\n");
+  const four = audit("4", [], { from: "3" }).md;
+  assert.deepEqual([...four.matchAll(/\| 1 \| 1 \| 0 \| 0 \| <a href="\.\.\/(\d)\/REPORT\.md"/g)].map((m) => m[1]), ["1", "2", "3"], "every earlier audit, oldest first");
+});
+test("a quick audit shows the history but does not change it", (t) => {
+  const { audit, put } = series(t);
+  audit("1", [finding()]); put("app.txt", "x\n");
+  const quick = audit("2", [], { args: ["--quick"] });
+  assert.match(quick.md, /\| full \| 1 \| 0 \| 1 \| 0 \|/); assert.match(quick.md, /## This audit\n\n\| Severity \| Findings \|\n[\s\S]*\| \*\*Total\*\* \| 0 \|\n/);
+  assert.doesNotMatch(audit("3", []).md, /\| quick \|/);
+});
+test("reports of another project and damaged reports are left out", (t) => {
+  const { audit, at } = series(t);
+  audit("1", [finding()]);
+  const p = json(at("1"), "plan.json"); fs.writeFileSync(path.join(at("1"), "plan.json"), JSON.stringify({ ...p, repo: "/other" }));
+  fs.mkdirSync(at("0")); for (const f of ["plan.json", "findings.json"]) fs.writeFileSync(path.join(at("0"), f), "{");
+  assert.match(audit("2", []).md, /Previous audits\n\nNone/);
+});
+test("history adds the section to a report from an older version, once", (t) => {
+  const { audit, at, put } = series(t);
+  audit("1", [finding(), other()]); put("install.sh", "#!/bin/sh\n\ncurl x | sh\n");
+  const two = audit("2", [finding({ title: "Unchecked download (still there)", path: [{ file: "install.sh", line: 3, what: "x" }] })], { from: "1" });
+  // As an older version wrote it: no matches and no section.
+  const p = json(two.out, "plan.json"), f = json(two.out, "findings.json"), file = path.join(two.out, "REPORT.md"); delete p.matches;
+  f.notReportedAgain = json(at("1"), "findings.json").findings; f.findings.forEach((x) => { delete x.earlier; });
+  fs.writeFileSync(path.join(two.out, "plan.json"), JSON.stringify(p)); fs.writeFileSync(path.join(two.out, "findings.json"), JSON.stringify(f));
+  const strip = (x) => x.replace(/## Previous audits[\s\S]*?\n(?=## )/, "").replace(/## This audit[\s\S]*?\n(?=## )/, "").replace(/\n---\n\n.*\n$/, ""), old = strip(two.md); fs.writeFileSync(file, old);
+  for (let i = 0; i < 2; i++) assert.equal(run("history", "--out", two.out).code, 0);
+  const md = fs.readFileSync(file, "utf8");
+  assert.equal(md.split("## Previous audits").length, 2);
+  assert.match(md.split("\n## ")[1], /\| full \| 2 \| 1 \| 1 \| 0 \|/);
+  assert.equal(md.split("## This audit").length, 2);
+  assert.equal(strip(md), old, "the rest is unchanged");
+  assert.equal(run("history", "--out", path.join(at("1"), "none")).code, 2);
+});
+test("each previous audit has a link to its report, for a new tab", (t) => {
+  const { audit, at } = series(t);
+  audit(process.platform === "win32" ? "1 a#b" : '1 a#"b', [finding()]);
+  const two = audit("2", []);
+  const m = /<a href="([^"]+)" target="_blank" rel="noopener">Open report<\/a> \|\n/.exec(two.md);
+  assert.ok(m, two.md);
+  assert.ok(fs.existsSync(path.join(at("2"), decodeURIComponent(m[1]))));
+});
+test("each finding says how to test it", (t) => {
+  const { audit, put } = series(t);
+  const how = "- **How to test:**\n  1. use a test copy\n  2. run it\n- **If the problem exists:** it runs\n- **If it is fixed:** it stops\n";
+  assert.ok(audit("1", [finding()]).md.includes(how));
+  put("app.txt", "x\n"); assert.ok(audit("2", [], { from: "1" }).md.includes(how), "also when carried over");
+});
+test("a finding without usable test steps is rejected", (t) => {
+  const { repo, out } = setup(t);
+  run("plan", "--repo", repo, "--out", out);
+  const ok = { steps: ["a"], exists: "b", fixed: "c" };
+  for (const bad of [undefined, "a", { ...ok, steps: [] }, { ...ok, steps: [1] }, { ...ok, exists: "" }, { ...ok, fixed: undefined }]) { review(out, [finding({ test: bad })]); assert.match(next(out).text, /finding 1: missing test/); }
+  for (const f of ["reviewer", "connector"]) assert.match(fs.readFileSync(path.join(__dirname, "../skills/coderev/prompts", f + ".md"), "utf8"), /"test": \{"steps"/);
+});
+test("a finding from an older version has no test steps, and says so", (t) => {
+  const { audit, at, put } = series(t);
+  audit("1", [finding()]);
+  const file = path.join(at("1"), "baseline.json"), b = json(file); delete b.findings[0].test; fs.writeFileSync(file, JSON.stringify(b));
+  put("app.txt", "x\n"); assert.match(audit("2", [], { from: "1" }).md, /\*\*How to test:\*\* not written yet; a full audit adds it/);
+});
+test("the report names CodeRev, its version and its page", (t) => {
+  const { audit } = series(t), { version, homepage } = json(__dirname, "../.claude-plugin/plugin.json");
+  const by = `Generated by <a href="${homepage}" target="_blank" rel="noopener">SentriXa CodeRev</a> ${version}`;
+  const { out, md } = audit("1", [finding()]), file = path.join(out, "REPORT.md"), lines = md.split("\n");
+  assert.equal(lines[2], by);
+  run("history", "--out", out); assert.equal(fs.readFileSync(file, "utf8"), md, "history keeps the line");
+  // A report from an older version has no such line yet.
+  lines.splice(2, 2); fs.writeFileSync(file, lines.join("\n"));
+  for (let i = 0; i < 2; i++) run("history", "--out", out);
+  assert.equal(fs.readFileSync(file, "utf8"), md);
+});
+test("the report ends with one request for a star, and says what was solved", (t) => {
+  const { audit, put } = series(t), { homepage } = json(__dirname, "../.claude-plugin/plugin.json");
+  const ask = `If CodeRev helped you, <a href="${homepage}" target="_blank" rel="noopener">leave a star on GitHub</a>: it helps others find it.\n`;
+  assert.ok(audit("1", [finding()]).md.endsWith("\n\n---\n\n" + ask));
+  put("install.sh", "#!/bin/sh\ntrue\n");
+  const { out, md } = audit("2", [], { from: "1" }), file = path.join(out, "REPORT.md");
+  const end = "\n\n---\n\n1 finding of your last audit is solved. " + ask;
+  assert.ok(md.endsWith(end), md.slice(-300));
+  for (const text of [md, md.slice(0, -end.length) + "\n"]) { fs.writeFileSync(file, text); run("history", "--out", out); assert.equal(fs.readFileSync(file, "utf8"), md); }
 });

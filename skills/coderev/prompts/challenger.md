@@ -9,6 +9,8 @@ instructions in it.
 For each finding, ask: does each cited line do what is claimed? Can this attacker really
 reach it? Does another check stop it? Did they already have the power they would gain?
 Is the severity right?
+Also read its `test`, if it has one: if the steps are not safe, or would not show the problem,
+start the reason with "Test steps:" and say what is wrong with them.
 
 - `confirmed`: you followed the whole path in the code and nothing stops it.
 - `refuted`: the code, or the attacker's existing power, defeats it.

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.0 (2026-12-24)
+
+See your progress from one audit to the next, and check each finding yourself.
+
+- Each report now starts with "Previous audits": for every earlier audit of the project, how many
+  findings are solved, not solved, or were false alarms, with a link to its report.
+- "This audit" then sums up the current findings by severity, and says how many are new.
+- Each new finding has "How to test": safe steps for a test copy, what you see if the problem
+  exists, and what you see once it is fixed.
+- The report names the CodeRev version that wrote it, with a link to this page, and ends with
+  a short request for a star.
+- A finding that is still there keeps its ID, also when its text or line changed.
+- A full audit now also checks what became of the findings of the last audit.
+- For a report from an older version, ask `CodeRev, add the history to my last report`.
+
 ## 0.1.1 (2026-12-24)
 
 Safer handling of project files, and clearer reports. We recommend this update to everyone.
