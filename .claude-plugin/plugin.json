@@ -1,6 +1,6 @@
 {
   "name": "coderev",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "The security code review agent: a read-only security audit where a second agent challenges every finding.",
   "author": { "name": "SentriXa", "email": "contact@sentrixa.fr" },
   "homepage": "https://github.com/LineXa-EU/SentriXaCodeRev",

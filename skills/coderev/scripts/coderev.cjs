@@ -29,10 +29,22 @@ const data = (v) => (typeof v === "string" ? v : JSON.stringify(v, null, 2)).spl
 const pad = (n) => String(n).padStart(3, "0");
 const sorted = (dir, re) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => re.test(f)).sort() : []);
 
-// No hooks, monitors, external diffs or converters configured by a repository may run.
+// Control characters and direction marks would change how a line of output looks.
+const CTRL = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069]/g;
+const esc = (s) => String(s).replace(CTRL, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+
+// No hooks, monitors, external diffs, converters or fetches configured by a repository may run.
 function git(repo, args) {
   return execFileSync("git", ["-C", repo, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.devNull, ...args],
-    { maxBuffer: 256 << 20, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_EXTERNAL_DIFF: "" } }).toString("utf8");
+    { maxBuffer: 256 << 20, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_EXTERNAL_DIFF: "", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "none" } }).toString("utf8");
+}
+// Options that switch off every configured filter: git diff would run them on changed files.
+function noFilters(repo) {
+  let keys = "";
+  try { keys = git(repo, ["config", "--includes", "--name-only", "-z", "--get-regexp", "^filter\\."]); } catch (e) { if (e.status !== 1) throw e; }
+  const names = new Set(keys.split("\0").filter(Boolean).map((k) => k.slice(0, k.lastIndexOf("."))));
+  for (const n of names) if (n.includes("=")) throw new Bad("cannot switch off the git filter " + n + "; use a full audit");
+  return [...names].flatMap((n) => ["clean=", "smudge=", "process=", "required=false"].flatMap((v) => ["-c", n + "." + v]));
 }
 
 function inside(child, parent) {
@@ -78,6 +90,14 @@ function topics() {
   });
 }
 
+// Instruction files that Claude Code loads by itself when it works in the project.
+function instructions(repo, names) {
+  const re = /^(?:.*\/)?(?:CLAUDE(?:\.local)?\.md$|\.claude(?=\/))/i;
+  const hits = names.map((n) => (re.exec(n) || [])[0]).filter(Boolean);
+  for (const n of ["CLAUDE.md", "CLAUDE.local.md", ".claude"]) if (fs.existsSync(path.join(repo, n))) hits.push(n);
+  return [...new Set(hits)].sort();
+}
+
 function group(files) {
   const units = [];
   let cur = null;
@@ -109,7 +129,7 @@ function plan(o) {
     files[rel] = { sha256: sha(r.buf), lines: text[rel].split("\n").length, bytes: r.buf.length };
   }
 
-  let mode = "full", chosen = Object.keys(files), carried = [], recheck = [], diff = "", since = null;
+  let mode = "full", chosen = Object.keys(files), carried = [], recheck = [], diff = "", since = null, deleted = [], cut = false;
   if (o.baseline) {
     const b = readJson(o.baseline);
     // Baselines from before the rename to CodeRev.
@@ -118,8 +138,10 @@ function plan(o) {
     mode = "incremental";
     const now = (f) => (files[f] ? files[f].sha256 : sha(readTarget(repo, f).buf || ""));
     const same = (f) => b.files[f] === now(f);
-    chosen = chosen.filter((f) => !same(f));
     for (const f of b.findings) (f.path.every((s) => same(s.file)) ? carried : recheck).push(f);
+    // A finding to recheck needs all of its files, also those that did not change.
+    const again = new Set(recheck.flatMap((f) => f.path.map((s) => s.file)));
+    chosen = Object.keys(files).filter((f) => !same(f) || again.has(f));
   }
   if (o.quick) {
     mode = "quick";
@@ -128,11 +150,14 @@ function plan(o) {
     if (since.startsWith("-")) throw new Bad("bad --since");
     let base;
     try { base = git(repo, ["rev-parse", "--verify", "--end-of-options", since + "^{commit}"]).trim(); } catch { throw new Bad("unknown --since: " + since); }
-    const safe = ["--no-ext-diff", "--no-textconv", base, "--"];
-    const changed = new Set([...git(repo, ["diff", "--name-only", "-z", ...safe]).split("\0"), ...git(repo, ["ls-files", "-z", "-o", "--exclude-standard"]).split("\0")]);
+    const off = noFilters(repo), safe = ["--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty", "--submodule=short", base, "--"];
+    const list = (...a) => git(repo, [...off, "diff", "--name-only", "-z", ...a, ...safe]).split("\0").filter(Boolean);
+    deleted = list("--no-renames", "--diff-filter=D");
+    const changed = new Set([...list(), ...git(repo, ["ls-files", "-z", "-o", "--exclude-standard"]).split("\0")]);
     chosen = chosen.filter((f) => changed.has(f));
-    diff = git(repo, ["diff", ...safe]);
-    if (diff.length > MAX_DIFF) diff = diff.slice(0, MAX_DIFF) + "\n[diff cut here: read the files]\n";
+    diff = git(repo, [...off, "diff", ...safe]);
+    cut = diff.length > MAX_DIFF;
+    if (cut) diff = diff.slice(0, MAX_DIFF) + "\n[diff cut here: read the files]\n";
   }
 
   const units = group(chosen.map((p) => ({ path: p, bytes: files[p].bytes })));
@@ -148,16 +173,20 @@ function plan(o) {
     write(path.join(out, "prompts", u.id + ".md"), [prompt("reviewer"), "# What to check", ...picked.map((t) => t.text), MARK,
       "Repository: " + repo, "Unit: " + u.id, "Files to read completely:\n" + data(u.files.map((f) => `${f} (${files[f].lines} lines)`).join("\n") || "(none: the change only deletes)"),
       ...(old.length ? ["Earlier findings in these files. Report again each one that is still there:\n" + data(old)] : []),
+      ...(deleted.length ? ["Deleted files. Check that no protection was lost with them:\n" + data(deleted.join("\n"))] : []),
       ...(diff ? ["The change under review:\n" + data(diff)] : [])].join("\n\n") + "\n");
   }
   const agents = units.length ? { review: units.length, challenge: "about 1 per 8 findings", connect: mode === "quick" ? 0 : 1 } : { review: 0, challenge: 0, connect: 0 };
   let commit = null;
   try { commit = git(repo, ["rev-parse", "--verify", "HEAD"]).trim(); } catch { /* no commit yet */ }
-  writeJson(path.join(out, "plan.json"), { tool: "coderev", created: new Date().toISOString(), repo, commit, mode, since, files, skipped, units, carried, recheck });
+  writeJson(path.join(out, "plan.json"), { tool: "coderev", created: new Date().toISOString(), repo, commit, mode, since, cut, files, skipped, units, carried, recheck });
   console.log(`CodeRev plan (${mode}) for ${repo}`);
   console.log("out: " + out);
   console.log(`files: ${Object.keys(files).length} readable, ${chosen.length} to review, ${skipped.length} skipped`);
-  for (const s of skipped) console.log(`  skipped: ${s.path} (${s.reason})`);
+  for (const s of skipped) console.log(`  skipped: "${esc(s.path)}" (${s.reason})`);
+  if (cut) console.log("warning: the change is too large to show in full, so the report will say INCOMPLETE; a full audit reads everything");
+  const loaded = instructions(repo, names);
+  if (loaded.length) console.log("warning: Claude Code loads instructions from this project if you open it there: " + loaded.map((n) => `"${esc(n)}"`).join(", "));
   if (o.baseline) console.log(`earlier findings: ${carried.length} carried over, ${recheck.length} to recheck`);
   console.log(`agents: ${agents.review} to review, ${agents.challenge} to challenge, ${agents.connect} to connect`);
   console.log(units.length ? "next: show this to the user and wait for a yes, then run the `next` command" : "next: nothing to review; run the `next` command for the report");
@@ -244,7 +273,7 @@ function next(o) {
   };
   const wait = () => {
     console.log("next: run one agent for each prompt, save its reply unchanged, then run `next` again");
-    for (const t of todo) console.log(`  ${promptFile(t.name)}\n    -> ${reply(t.name)}  (${t.why})`);
+    for (const t of todo) console.log(`  ${promptFile(t.name)}\n    -> ${reply(t.name)}  (${esc(t.why)})`);
     return 3;
   };
   const add = (v, source) => { const list = checkFindings(v, p, source); for (const f of list) if (!found.has(f.id)) found.set(f.id, f); questions.push(...v.questions); };
@@ -300,31 +329,37 @@ function next(o) {
   return report(out, p, [...found.values()].map((f) => ({ ...f, check: verdicts.get(f.id) || null })), questions, gaps);
 }
 
-const line = (s) => String(s).replace(/\s+/g, " ").replace(/[<>]/g, (c) => (c === "<" ? "&lt;" : "&gt;")).trim();
+// One line of plain text: no HTML, links, images or code marks.
+const flat = (s) => esc(String(s).replace(/\s+/g, " ")).trim();
+const line = (s) => flat(s).replace(/[\\`[\]]/g, "\\$&").replace(/[<>]/g, (c) => (c === "<" ? "&lt;" : "&gt;"));
+const code = (s) => "`" + flat(s).replace(/`/g, "'") + "`";
 function report(out, p, fresh, questions, gaps) {
   const sev = (f) => (f.check ? f.check.severity : f.severity);
   const ids = new Set(fresh.map((f) => f.id));
-  const live = [...fresh.filter((f) => !f.check || f.check.verdict !== "refuted"), ...p.carried.filter((f) => !ids.has(f.id)).map((f) => ({ ...f, carried: true }))]
+  // An earlier finding is rechecked when an agent did a group with one of its files. If all its files are gone, so is the code.
+  const done = new Set(p.units.filter((u) => !gaps.some((g) => g.name === u.id)).flatMap((u) => u.files));
+  const waiting = p.recheck.filter((f) => !ids.has(f.id) && !f.path.some((s) => done.has(s.file)) && f.path.some((s) => fs.existsSync(path.join(p.repo, s.file))));
+  const live = [...fresh.filter((f) => !f.check || f.check.verdict !== "refuted"), ...waiting.map((f) => ({ ...f, notRechecked: true })), ...p.carried.filter((f) => !ids.has(f.id)).map((f) => ({ ...f, carried: true }))]
     .sort((a, b) => SEV.indexOf(sev(a)) - SEV.indexOf(sev(b)) || a.id.localeCompare(b.id));
   const refuted = fresh.filter((f) => f.check && f.check.verdict === "refuted");
-  const unseen = p.recheck.filter((f) => !ids.has(f.id));
+  const unseen = p.recheck.filter((f) => !ids.has(f.id) && !waiting.includes(f));
   const moved = Object.keys(p.files).filter((f) => { const r = readTarget(p.repo, f); return !r.buf || sha(r.buf) !== p.files[f].sha256; });
   const missedUnits = new Set(gaps.map((g) => g.name));
   const missed = p.units.filter((u) => missedUnits.has(u.id)).flatMap((u) => u.files);
-  const L = [`# CodeRev report: ${path.basename(p.repo)}`, "", "**Private: this lists defects that may not be fixed yet.**", "",
+  const L = [`# CodeRev report: ${line(path.basename(p.repo))}`, "", "**Private: this lists defects that may not be fixed yet.**", "",
     `- Mode: ${p.mode}${p.since ? " (changes since " + line(p.since) + ")" : ""}`, `- Commit: ${p.commit || "none"} (uncommitted changes are included)`, `- Planned: ${p.created}`,
     `- Findings: ${live.length} (${SEV.map((s) => `${live.filter((f) => sev(f) === s).length} ${s}`).join(", ")}), ${refuted.length} refuted`,
-    `- Coverage: ${gaps.length ? "INCOMPLETE" : p.mode === "quick" ? "only the changed files" : "every readable file"}`,
+    `- Coverage: ${gaps.length ? "INCOMPLETE" : p.cut ? "INCOMPLETE: the change was too large to show in full; run a full audit" : p.mode === "quick" ? "only the changed files" : p.mode === "incremental" ? "only the files changed since the last audit, and those of findings to recheck" : "every readable file"}`,
     "- No code was run. Confirm each finding before you act on it.", ""];
   if (gaps.length) L.push("## Not done", "", ...gaps.map((g) => `- ${g.name}: ${line(g.why)}`), ...missed.map((f) => `- not reviewed: ${line(f)}`), "");
   if (moved.length) L.push("## Changed during the audit", "", "The findings may not match these files any more:", "", ...moved.map((f) => "- " + line(f)), "");
   L.push("## Findings", "", ...(live.length ? [] : ["None.", ""]));
   for (const f of live) {
-    L.push(`### [${sev(f)}] ${line(f.title)}`, "", `${f.id}, second check: **${f.check ? f.check.verdict : "not done"}**${f.carried ? ", carried over from the last audit" : ""}`, "",
-      `- **Attacker:** ${line(f.attacker)}`, "- **Path:**", ...f.path.map((s, i) => `  ${i + 1}. \`${line(s.file)}:${s.line}\` ${line(s.what)}`),
+    L.push(`### [${sev(f)}] ${line(f.title)}`, "", `${f.id}, second check: **${f.check ? f.check.verdict : "not done"}**${f.carried ? ", carried over from the last audit" : f.notRechecked ? ", from an earlier audit, **not rechecked**: run a full audit" : ""}`, "",
+      `- **Attacker:** ${line(f.attacker)}`, "- **Path:**", ...f.path.map((s, i) => `  ${i + 1}. ${code(s.file + ":" + s.line)} ${line(s.what)}`),
       `- **Impact:** ${line(f.impact)}`, `- **Fix:** ${line(f.fix)}`, ...(f.check ? [`- **Second check:** ${line(f.check.reason)}`] : []), "");
   }
-  if (unseen.length) L.push("## Earlier findings not reported again", "", "Their files changed. They may be fixed: check them.", "", ...unseen.map((f) => `- ${f.id} [${sev(f)}] ${line(f.title)}`), "");
+  if (unseen.length) L.push("## Earlier findings not reported again", "", "Their files changed or are gone. They may be fixed: check them.", "", ...unseen.map((f) => `- ${f.id} [${sev(f)}] ${line(f.title)}`), "");
   if (questions.length) L.push("## Questions for the owner", "", ...questions.map((q) => "- " + line(q)), "");
   if (refuted.length) L.push("## Refuted", "", ...refuted.map((f) => `- ${f.id} ${line(f.title)}: ${line(f.check.reason)}`), "");
   const extra = Object.keys(p.extra);
@@ -337,10 +372,11 @@ function report(out, p, fresh, questions, gaps) {
     const drop = new Set([...missed, ...moved]);
     writeJson(path.join(out, "baseline.json"), { tool: "coderev", created: new Date().toISOString(), commit: p.commit,
       files: Object.fromEntries(Object.entries({ ...p.extra, ...p.files }).filter(([f]) => !drop.has(f)).map(([f, v]) => [f, v.sha256])),
-      findings: live.map(({ carried, ...f }) => f) });
+      findings: live.map(({ carried, notRechecked, ...f }) => f) });
     console.log("baseline: " + path.join(out, "baseline.json"));
   }
   if (gaps.length) console.log(`INCOMPLETE: ${gaps.length} step(s) not done, listed in the report`);
+  if (p.cut) console.log("INCOMPLETE: the change was too large to show in full");
   console.log("next: done");
   return 0;
 }
@@ -358,6 +394,6 @@ function main(argv) {
   return { plan, save, next }[cmd](o);
 }
 try { process.exitCode = main(process.argv.slice(2)); } catch (e) {
-  console.error("coderev: " + (e instanceof Bad ? e.message : e.stderr ? String(e.stderr).trim() : e.stack));
+  console.error("coderev: " + (e instanceof Bad ? esc(e.message) : e.stderr ? String(e.stderr).trim() : e.stack));
   process.exitCode = 2;
 }
