@@ -4,6 +4,7 @@
  *   coderev.cjs plan --repo DIR [--out DIR] [--quick] [--since REF] [--baseline FILE]
  *   coderev.cjs save --out DIR --name PROMPT (--agent ID | --from FILE)
  *   coderev.cjs next --out DIR [--accept-gaps]
+ *   coderev.cjs history --out DIR   (updates "Previous audits" and "This audit" in the report of DIR)
  * Exit: 0 ok, 2 bad input, 3 agents still have to run. */
 const fs = require("fs");
 const os = require("os");
@@ -12,6 +13,8 @@ const crypto = require("crypto");
 const { execFileSync } = require("child_process");
 
 const SKILL = path.join(__dirname, "..");
+// The same as in .claude-plugin/plugin.json, which a copied skill does not have. A test compares them.
+const VERSION = "0.2.0", PAGE = "https://github.com/LineXa-EU/SentriXaCodeRev";
 const MARK = "=== DATA ===";
 const SEV = ["critical", "high", "medium", "low"];
 const VERDICTS = ["confirmed", "unclear", "refuted"];
@@ -109,6 +112,28 @@ function group(files) {
   return units.map((u, i) => ({ id: "unit-" + pad(i + 1), files: u.files }));
 }
 
+// Audits from before the rename to CodeRev.
+const renamed = (f) => ({ ...f, id: f.id.replace(/^RE-/, "CR-") });
+// The finished audits of the same project that are saved next to this one, oldest first.
+function audits(out, repo, before) {
+  const dir = path.dirname(out), list = [];
+  for (const name of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
+    const d = path.join(dir, name);
+    if (d === out) continue;
+    try {
+      const p = readJson(path.join(d, "plan.json"));
+      if (p.repo !== repo || p.mode === "quick" || !(p.created < before)) continue;
+      list.push(audit(d, p));
+    } catch { /* not a finished audit */ }
+  }
+  return list.sort((a, b) => (a.created < b.created ? -1 : 1));
+}
+function audit(dir, p) {
+  const f = readJson(path.join(dir, "findings.json"));
+  return { dir, created: p.created, mode: p.mode, matches: p.matches, incomplete: Boolean(p.cut || f.gaps.length),
+    live: f.findings.map(renamed), refuted: f.refuted.map(renamed), gone: f.notReportedAgain.map(renamed) };
+}
+
 function plan(o) {
   if (!o.repo) throw new Bad("plan needs --repo");
   if (o.since && !o.quick) throw new Bad("--since needs --quick");
@@ -132,8 +157,7 @@ function plan(o) {
   let mode = "full", chosen = Object.keys(files), carried = [], recheck = [], diff = "", since = null, deleted = [], cut = false;
   if (o.baseline) {
     const b = readJson(o.baseline);
-    // Baselines from before the rename to CodeRev.
-    if (b.tool === "redeye") { b.tool = "coderev"; b.findings = b.findings.map((f) => ({ ...f, id: f.id.replace(/^RE-/, "CR-") })); }
+    if (b.tool === "redeye") { b.tool = "coderev"; b.findings = b.findings.map(renamed); }
     if (b.tool !== "coderev") throw new Bad("not a CodeRev baseline: " + o.baseline);
     mode = "incremental";
     const now = (f) => (files[f] ? files[f].sha256 : sha(readTarget(repo, f).buf || ""));
@@ -143,6 +167,9 @@ function plan(o) {
     const again = new Set(recheck.flatMap((f) => f.path.map((s) => s.file)));
     chosen = Object.keys(files).filter((f) => !same(f) || again.has(f));
   }
+  // A full audit reads everything again, so it also says what became of the last findings.
+  const created = new Date().toISOString();
+  if (mode === "full" && !o.quick) recheck = (audits(out, repo, created).pop() || { live: [] }).live.map(({ carried, notRechecked, earlier, ...f }) => f);
   if (o.quick) {
     mode = "quick";
     since = o.since;
@@ -172,14 +199,14 @@ function plan(o) {
     const old = recheck.filter((f) => f.path.some((s) => u.files.includes(s.file)));
     write(path.join(out, "prompts", u.id + ".md"), [prompt("reviewer"), "# What to check", ...picked.map((t) => t.text), MARK,
       "Repository: " + repo, "Unit: " + u.id, "Files to read completely:\n" + data(u.files.map((f) => `${f} (${files[f].lines} lines)`).join("\n") || "(none: the change only deletes)"),
-      ...(old.length ? ["Earlier findings in these files. Report again each one that is still there:\n" + data(old)] : []),
+      ...(old.length ? ["Earlier findings in these files. Report again each one that is still there, with its id in `earlier`:\n" + data(old)] : []),
       ...(deleted.length ? ["Deleted files. Check that no protection was lost with them:\n" + data(deleted.join("\n"))] : []),
       ...(diff ? ["The change under review:\n" + data(diff)] : [])].join("\n\n") + "\n");
   }
   const agents = units.length ? { review: units.length, challenge: "about 1 per 8 findings", connect: mode === "quick" ? 0 : 1 } : { review: 0, challenge: 0, connect: 0 };
   let commit = null;
   try { commit = git(repo, ["rev-parse", "--verify", "HEAD"]).trim(); } catch { /* no commit yet */ }
-  writeJson(path.join(out, "plan.json"), { tool: "coderev", created: new Date().toISOString(), repo, commit, mode, since, cut, files, skipped, units, carried, recheck });
+  writeJson(path.join(out, "plan.json"), { tool: "coderev", created, repo, commit, mode, since, cut, matches: true, files, skipped, units, carried, recheck });
   console.log(`CodeRev plan (${mode}) for ${repo}`);
   console.log("out: " + out);
   console.log(`files: ${Object.keys(files).length} readable, ${chosen.length} to review, ${skipped.length} skipped`);
@@ -187,7 +214,7 @@ function plan(o) {
   if (cut) console.log("warning: the change is too large to show in full, so the report will say INCOMPLETE; a full audit reads everything");
   const loaded = instructions(repo, names);
   if (loaded.length) console.log("warning: Claude Code loads instructions from this project if you open it there: " + loaded.map((n) => `"${esc(n)}"`).join(", "));
-  if (o.baseline) console.log(`earlier findings: ${carried.length} carried over, ${recheck.length} to recheck`);
+  if (o.baseline || recheck.length) console.log(`earlier findings: ${carried.length} carried over, ${recheck.length} to recheck`);
   console.log(`agents: ${agents.review} to review, ${agents.challenge} to challenge, ${agents.connect} to connect`);
   console.log(units.length ? "next: show this to the user and wait for a yes, then run the `next` command" : "next: nothing to review; run the `next` command for the report");
   return 0;
@@ -230,6 +257,7 @@ function save(o) {
   return 0;
 }
 
+const sev = (f) => (f.check ? f.check.severity : f.severity);
 const str = (v) => typeof v === "string" && v.trim() !== "";
 function parse(file) {
   const t = fs.readFileSync(file, "utf8").trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/, "$1");
@@ -241,6 +269,7 @@ function parse(file) {
 function checkFindings(v, p, source) {
   if (!Array.isArray(v.findings)) throw new Bad("no findings list");
   if (!Array.isArray(v.questions) || !v.questions.every(str)) throw new Bad("no questions list");
+  const known = [...p.recheck, ...p.carried];
   return v.findings.map((f, i) => {
     const at = `finding ${i + 1}: `;
     if (!f || typeof f !== "object") throw new Bad(at + "not an object");
@@ -253,9 +282,16 @@ function checkFindings(v, p, source) {
       if (!Number.isInteger(s.line) || s.line < 1 || s.line > known.lines) throw new Bad(at + `no line ${s.line} in ${s.file}`);
       if (!str(s.what)) throw new Bad(at + "path step without text");
     }
-    const { title, severity, attacker, impact, fix } = f;
+    const { title, severity, attacker, impact, fix } = f, how = f.test;
+    // A plan from an older version did not ask for test steps.
+    const usable = how && Array.isArray(how.steps) && how.steps.length && how.steps.every(str) && str(how.exists) && str(how.fixed);
+    if (!usable && p.matches) throw new Bad(at + "missing test: steps, exists and fixed");
+    const test = usable ? { steps: how.steps, exists: how.exists, fixed: how.fixed } : undefined;
     const steps = f.path.map(({ file, line, what }) => ({ file, line, what }));
-    return { id: "CR-" + sha([steps[0].file, steps[0].line, title].join("|")).slice(0, 8), title, severity, attacker, path: steps, impact, fix, source };
+    // The earlier findings that this one reports again, also when the agent forgot to say so.
+    const named = Array.isArray(f.earlier) ? f.earlier : [f.earlier];
+    const earlier = known.filter((k) => named.includes(k.id) || (k.title === title && k.path[0].file === steps[0].file)).map((k) => k.id);
+    return { id: "CR-" + sha([steps[0].file, steps[0].line, title].join("|")).slice(0, 8), title, severity, attacker, path: steps, impact, fix, test, source, earlier };
   });
 }
 
@@ -276,7 +312,16 @@ function next(o) {
     for (const t of todo) console.log(`  ${promptFile(t.name)}\n    -> ${reply(t.name)}  (${esc(t.why)})`);
     return 3;
   };
-  const add = (v, source) => { const list = checkFindings(v, p, source); for (const f of list) if (!found.has(f.id)) found.set(f.id, f); questions.push(...v.questions); };
+  const add = (v, source) => {
+    for (const f of checkFindings(v, p, source)) {
+      // The same finding from two agents counts once. A finding that is still there keeps its first ID.
+      const twin = [...found.values()].find((x) => x.title === f.title && x.path[0].file === f.path[0].file && x.path[0].line === f.path[0].line);
+      if (twin) { twin.earlier = [...new Set([...twin.earlier, ...f.earlier])]; continue; }
+      const id = [f.earlier[0], f.id, "CR-" + sha(f.id + source).slice(0, 8)].find((x) => x && !found.has(x));
+      found.set(id, { ...f, id });
+    }
+    questions.push(...v.questions);
+  };
 
   // 1. Review
   for (const u of p.units) take(u.id, (v) => {
@@ -333,9 +378,70 @@ function next(o) {
 const flat = (s) => esc(String(s).replace(/\s+/g, " ")).trim();
 const line = (s) => flat(s).replace(/[\\`[\]]/g, "\\$&").replace(/[<>]/g, (c) => (c === "<" ? "&lt;" : "&gt;"));
 const code = (s) => "`" + flat(s).replace(/`/g, "'") + "`";
+
+// Does this finding of a later audit report the earlier one again? Older audits did not save matches: compare the titles.
+const again = (b, f, id, title) => f.id === id || (f.earlier || []).includes(id) || (!b.matches && (f.title === title || f.title.startsWith(title + " (")));
+// "This audit": its findings by severity. A quick audit does not recheck earlier findings, so it has no known and new.
+function summary(live, known, quick) {
+  const row = (name, list) => { const old = list.filter((f) => known.has(f.id)).length; return `| ${name} | ${list.length} |` + (quick ? "" : ` ${old} | ${list.length - old} |`); };
+  return ["## This audit", "", "| Severity | Findings |" + (quick ? "" : " Known | New |"), "|---|---|" + (quick ? "" : "---|---|"),
+    ...SEV.map((s) => row(s, live.filter((f) => sev(f) === s))), row("**Total**", live), ""];
+}
+// "Previous audits": what became of the findings of each earlier audit. `now` is the audit of the report.
+function history(out, p, now) {
+  const past = audits(out, p.repo, p.created), later = p.mode === "quick" ? past : [...past, now], known = new Set();
+  const rows = past.map((a) => {
+    const n = { open: 0, solved: 0, refuted: 0 };
+    for (const f of a.live) {
+      let cur = [f], state = "open";
+      for (const b of later.slice(past.indexOf(a) + 1)) {
+        const hit = (list) => list.filter((x) => cur.some((c) => again(b, x, c.id, c.title)));
+        const live = hit(b.live);
+        if (live.length) { cur = live; state = "open"; }
+        else if (hit(b.refuted).length) state = "refuted";
+        else if (b.gone.some((x) => cur.some((c) => c.id === x.id))) state = "solved";
+      }
+      n[state]++;
+      if (state === "open") for (const c of cur) known.add(c.id);
+    }
+    return { ...a, ...n };
+  });
+  const current = summary(now.live, known, p.mode === "quick");
+  if (!rows.length) return { lines: ["## Previous audits", "", "None: there is no earlier full or incremental audit of this project next to this report.", "", ...current], last: "", solved: 0 };
+  const last = rows[rows.length - 1];
+  return {
+    lines: ["## Previous audits", "", "| Audit (UTC) | Mode | Findings | Solved | Not solved | False alarm | Report |", "|---|---|---|---|---|---|---|",
+      ...rows.map((a) => `| ${line(a.created.slice(0, 16).replace("T", " "))} | ${line(a.mode)}${a.incomplete ? ", incomplete" : ""} | ${a.live.length} | ${a.solved} | ${a.open} | ${a.refuted} | <a href="../${encodeURIComponent(path.basename(a.dir))}/REPORT.md" target="_blank" rel="noopener">Open report</a> |`), "",
+      ...(p.mode === "quick" ? ["This quick audit does not change these numbers.", ""] : []),
+      "Solved: a later audit checked the changed code and did not find it again. That is a strong sign, not proof. Several findings can describe one issue.", "", ...current],
+    solved: last.solved,
+    last: `last audit: ${last.live.length} findings, ${last.solved} solved, ${last.open} not solved, ${last.refuted} false alarm`,
+  };
+}
+function updateHistory(o) {
+  const out = o.out && real(o.out), file = out && path.join(out, "REPORT.md");
+  if (!out || !fs.existsSync(file)) throw new Bad("history needs --out with a finished audit");
+  const p = readJson(path.join(out, "plan.json")), h = history(out, p, audit(out, p)), md = fs.readFileSync(file, "utf8");
+  const start = md.indexOf("\n## ") + 1;
+  let end = start;
+  for (const title of ["Previous audits", "This audit"]) if (md.startsWith(`## ${title}\n`, end)) end = md.indexOf("\n## ", end) + 1;
+  if (!start || !end) throw new Bad("not a CodeRev report: " + file);
+  let head = md.slice(0, start);
+  if (!/\nGenerated by <a /.test(head)) head = head.replace("\n\n", () => "\n\n" + MADE_BY + "\n\n");
+  write(file, head + h.lines.join("\n") + "\n" + md.slice(end).replace(/\n---\n\n[^\n]*leave a star on GitHub<\/a>[^\n]*\n$/, "") + thanks(h.solved));
+  console.log(h.lines.join("\n") + "\nreport: " + file);
+  return 0;
+}
+
+const MADE_BY = `Generated by <a href="${PAGE}" target="_blank" rel="noopener">SentriXa CodeRev</a> ${VERSION}`;
+// The last lines of a report.
+const thanks = (n) => `\n---\n\n${n ? `${n} finding${n === 1 ? "" : "s"} of your last audit ${n === 1 ? "is" : "are"} solved. ` : ""}If CodeRev helped you, <a href="${PAGE}" target="_blank" rel="noopener">leave a star on GitHub</a>: it helps others find it.\n`;
+function howToTest(t) {
+  if (!t) return ["- **How to test:** not written yet; a full audit adds it"];
+  return ["- **How to test:**", ...t.steps.map((s, i) => `  ${i + 1}. ${line(s)}`), `- **If the problem exists:** ${line(t.exists)}`, `- **If it is fixed:** ${line(t.fixed)}`];
+}
 function report(out, p, fresh, questions, gaps) {
-  const sev = (f) => (f.check ? f.check.severity : f.severity);
-  const ids = new Set(fresh.map((f) => f.id));
+  const ids = new Set(fresh.flatMap((f) => [f.id, ...f.earlier]));
   // An earlier finding is rechecked when an agent did a group with one of its files. If all its files are gone, so is the code.
   const done = new Set(p.units.filter((u) => !gaps.some((g) => g.name === u.id)).flatMap((u) => u.files));
   const waiting = p.recheck.filter((f) => !ids.has(f.id) && !f.path.some((s) => done.has(s.file)) && f.path.some((s) => fs.existsSync(path.join(p.repo, s.file))));
@@ -346,18 +452,20 @@ function report(out, p, fresh, questions, gaps) {
   const moved = Object.keys(p.files).filter((f) => { const r = readTarget(p.repo, f); return !r.buf || sha(r.buf) !== p.files[f].sha256; });
   const missedUnits = new Set(gaps.map((g) => g.name));
   const missed = p.units.filter((u) => missedUnits.has(u.id)).flatMap((u) => u.files);
-  const L = [`# CodeRev report: ${line(path.basename(p.repo))}`, "", "**Private: this lists defects that may not be fixed yet.**", "",
+  const L = [`# CodeRev report: ${line(path.basename(p.repo))}`, "", MADE_BY, "", "**Private: this lists defects that may not be fixed yet.**", "",
     `- Mode: ${p.mode}${p.since ? " (changes since " + line(p.since) + ")" : ""}`, `- Commit: ${p.commit || "none"} (uncommitted changes are included)`, `- Planned: ${p.created}`,
     `- Findings: ${live.length} (${SEV.map((s) => `${live.filter((f) => sev(f) === s).length} ${s}`).join(", ")}), ${refuted.length} refuted`,
     `- Coverage: ${gaps.length ? "INCOMPLETE" : p.cut ? "INCOMPLETE: the change was too large to show in full; run a full audit" : p.mode === "quick" ? "only the changed files" : p.mode === "incremental" ? "only the files changed since the last audit, and those of findings to recheck" : "every readable file"}`,
     "- No code was run. Confirm each finding before you act on it.", ""];
+  const past = history(real(out), p, { matches: true, live, refuted, gone: unseen });
+  L.push(...past.lines);
   if (gaps.length) L.push("## Not done", "", ...gaps.map((g) => `- ${g.name}: ${line(g.why)}`), ...missed.map((f) => `- not reviewed: ${line(f)}`), "");
   if (moved.length) L.push("## Changed during the audit", "", "The findings may not match these files any more:", "", ...moved.map((f) => "- " + line(f)), "");
   L.push("## Findings", "", ...(live.length ? [] : ["None.", ""]));
   for (const f of live) {
     L.push(`### [${sev(f)}] ${line(f.title)}`, "", `${f.id}, second check: **${f.check ? f.check.verdict : "not done"}**${f.carried ? ", carried over from the last audit" : f.notRechecked ? ", from an earlier audit, **not rechecked**: run a full audit" : ""}`, "",
       `- **Attacker:** ${line(f.attacker)}`, "- **Path:**", ...f.path.map((s, i) => `  ${i + 1}. ${code(s.file + ":" + s.line)} ${line(s.what)}`),
-      `- **Impact:** ${line(f.impact)}`, `- **Fix:** ${line(f.fix)}`, ...(f.check ? [`- **Second check:** ${line(f.check.reason)}`] : []), "");
+      `- **Impact:** ${line(f.impact)}`, ...howToTest(f.test), `- **Fix:** ${line(f.fix)}`, ...(f.check ? [`- **Second check:** ${line(f.check.reason)}`] : []), "");
   }
   if (unseen.length) L.push("## Earlier findings not reported again", "", "Their files changed or are gone. They may be fixed: check them.", "", ...unseen.map((f) => `- ${f.id} [${sev(f)}] ${line(f.title)}`), "");
   if (questions.length) L.push("## Questions for the owner", "", ...questions.map((q) => "- " + line(q)), "");
@@ -365,14 +473,15 @@ function report(out, p, fresh, questions, gaps) {
   const extra = Object.keys(p.extra);
   if (extra.length) L.push("## Cited, but ignored by git", "", "These files were read to follow a path. They were not reviewed in full:", "", ...extra.map((f) => "- " + line(f)), "");
   if (p.skipped.length) L.push("## Files not read", "", ...p.skipped.map((s) => `- ${line(s.path)} (${s.reason})`), "");
-  write(path.join(out, "REPORT.md"), L.join("\n"));
+  write(path.join(out, "REPORT.md"), L.join("\n") + thanks(past.solved));
   writeJson(path.join(out, "findings.json"), { findings: live, refuted, notReportedAgain: unseen, questions, gaps });
   console.log("report: " + path.join(out, "REPORT.md"));
+  if (past.last) console.log(past.last);
   if (p.mode !== "quick") {
     const drop = new Set([...missed, ...moved]);
     writeJson(path.join(out, "baseline.json"), { tool: "coderev", created: new Date().toISOString(), commit: p.commit,
       files: Object.fromEntries(Object.entries({ ...p.extra, ...p.files }).filter(([f]) => !drop.has(f)).map(([f, v]) => [f, v.sha256])),
-      findings: live.map(({ carried, notRechecked, ...f }) => f) });
+      findings: live.map(({ carried, notRechecked, earlier, ...f }) => f) });
     console.log("baseline: " + path.join(out, "baseline.json"));
   }
   if (gaps.length) console.log(`INCOMPLETE: ${gaps.length} step(s) not done, listed in the report`);
@@ -382,8 +491,8 @@ function report(out, p, fresh, questions, gaps) {
 }
 
 function main(argv) {
-  const [cmd, ...rest] = argv, o = {}, flags = ["quick", "accept-gaps"], keys = { plan: ["repo", "out", "since", "baseline", "quick"], save: ["out", "name", "agent", "from"], next: ["out", "accept-gaps"] }[cmd];
-  if (!keys) throw new Bad("use: coderev.cjs plan|save|next");
+  const [cmd, ...rest] = argv, o = {}, flags = ["quick", "accept-gaps"], keys = { plan: ["repo", "out", "since", "baseline", "quick"], save: ["out", "name", "agent", "from"], next: ["out", "accept-gaps"], history: ["out"] }[cmd];
+  if (!keys) throw new Bad("use: coderev.cjs plan|save|next|history");
   for (let i = 0; i < rest.length; i++) {
     const k = rest[i].replace(/^--/, "");
     if (!rest[i].startsWith("--") || !keys.includes(k)) throw new Bad("unknown option: " + rest[i]);
@@ -391,7 +500,7 @@ function main(argv) {
     else if (rest[i + 1] === undefined) throw new Bad("missing value for " + rest[i]);
     else o[k] = rest[++i];
   }
-  return { plan, save, next }[cmd](o);
+  return { plan, save, next, history: updateHistory }[cmd](o);
 }
 try { process.exitCode = main(process.argv.slice(2)); } catch (e) {
   console.error("coderev: " + (e instanceof Bad ? esc(e.message) : e.stderr ? String(e.stderr).trim() : e.stack));

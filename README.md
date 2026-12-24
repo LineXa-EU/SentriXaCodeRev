@@ -16,9 +16,10 @@ CodeRev is a free, open-source security auditor that works inside
 vulnerabilities, then **a different agent tries to prove each one wrong** before you see it.
 
 - **Fewer false alarms:** every finding is challenged, and must point to a real file and line.
-- **Findings you can act on:** who could attack, how, what they would gain, and the fix.
+- **Findings you can act on:** who could attack, how, what they would gain, how to test it, and the fix.
 - **Hands off your code:** the agents can only read and search. They change nothing and run nothing.
 - **Private reports:** saved on your computer. CodeRev has no server and collects nothing.
+- **See your progress:** each report starts with what is solved, and what is not, since your earlier audits.
 - **Faster the next time:** later audits can read only what changed.
 
 > **Beta.** CodeRev can miss vulnerabilities and report false ones. It is not a penetration
@@ -47,6 +48,7 @@ Open Claude Code in your project and ask:
 | `CodeRev, audit this repository` | A full audit |
 | `CodeRev, quick check before I publish` | Only your unpushed and uncommitted changes |
 | `CodeRev, audit what changed since the last audit` | Only the files that changed |
+| `CodeRev, add the history to my last report` | Adds the solved and not solved counts to a report from an older version |
 
 For a project written by others, open Claude Code in another folder and give CodeRev the project's
 path. Claude Code then does not load that project's own instructions.
@@ -60,7 +62,7 @@ have permission to audit.
 2. **Review.** One agent reads each group of up to 12 files.
 3. **Challenge.** A different agent tries to disprove every finding.
 4. **Connect.** One agent looks for vulnerabilities that span several files.
-5. **Report.** You get the attacker, the path through the code, the impact and a fix.
+5. **Report.** You get the attacker, the path through the code, the impact, how to test it, and a fix.
 
 A small project needs about 4 agents. They use your Claude plan or credits.
 
@@ -76,6 +78,9 @@ This example is made up:
 > - **Attacker:** a logged-in customer, who changes the number in the address
 > - **Path:** `routes/invoice.js:42` loads the invoice by its id and never checks its owner
 > - **Impact:** every customer's name, address and purchases
+> - **How to test:** on a test copy, log in as customer A and open an invoice of customer B
+> - **If the problem exists:** you see the invoice
+> - **If it is fixed:** you get "not found"
 > - **Fix:** also filter by the id of the logged-in customer
 
 ## Your code and your reports
