@@ -48,6 +48,9 @@ Open Claude Code in your project and ask:
 | `CodeRev, quick check before I publish` | Only your unpushed and uncommitted changes |
 | `CodeRev, audit what changed since the last audit` | Only the files that changed |
 
+For a project written by others, open Claude Code in another folder and give CodeRev the project's
+path. Claude Code then does not load that project's own instructions.
+
 Say the name: "code review" alone may start another tool. Only audit code that you own or
 have permission to audit.
 
