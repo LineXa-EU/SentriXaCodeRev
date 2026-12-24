@@ -115,6 +115,8 @@ Only check what you own or have permission to check.
 
 ## Update or remove
 
+See what is new in the [changelog](CHANGELOG.md).
+
 ```
 claude plugin update coderev@sentrixa
 ```
