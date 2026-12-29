@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="SentriXa CodeRev">
+  <rect width="1024" height="1024" fill="#161a3d"/>
+  <g transform="translate(87 82.75) scale(8.5)">
+    <path d="M50 6 L88 19 L87 50 C85 73 71 87 50 95 C29 87 15 73 13 50 L12 19 Z" fill="#fff" stroke="#f7941d" stroke-width="5.5" stroke-linejoin="round"/>
+    <g fill="none" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M36 35 L23.5 48 L36 61" stroke="#1d2b4f"/>
+      <path d="M64 35 L76.5 48 L64 61" stroke="#1d2b4f"/>
+      <path d="M55.5 29 L44.5 67" stroke="#f7941d"/>
+    </g>
+  </g>
+</svg>
