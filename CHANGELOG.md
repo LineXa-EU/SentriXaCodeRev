@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- CodeRev has its own icon.
+
 ## 0.2.0 (2026-12-24)
 
 See your progress from one audit to the next, and check each finding yourself.
