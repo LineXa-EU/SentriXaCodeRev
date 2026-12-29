@@ -89,7 +89,11 @@ This example is made up:
   nowhere else.
 - The agents can only read and search. CodeRev never changes the audited project, runs its code, or
   contacts its servers.
-- Reports are saved on your computer, in `~/.coderev/reports/`. **Keep them private:** they list
+- CodeRev runs one script of its own, [coderev.cjs](skills/coderev/scripts/coderev.cjs), with Node.js.
+  It uses git to list and compare your files, writes the reports, and reads the replies of CodeRev's
+  own agents from Claude Code's session files on your computer. It makes no network connection and
+  installs nothing.
+- Reports are saved on your computer, in `~/.coderev/reports/`, until you delete them. **Keep them private:** they list
   vulnerabilities that may not be fixed yet.
 
 ## Limits
