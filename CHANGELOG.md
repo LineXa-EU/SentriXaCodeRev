@@ -3,6 +3,7 @@
 ## Unreleased
 
 - CodeRev has its own icon.
+- The README says what CodeRev runs and reads on your computer.
 
 ## 0.2.0 (2026-12-24)
 
